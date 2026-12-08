@@ -6,24 +6,26 @@ from .piece import Piece
 
 
 class ReadPoint:
-    def __init__(self, volume, entries):
-        self._volume = volume
-        self._scan = self._walk(tuple(entries))
+    """A frozen, key-ordered view of one confirmed recording per key.
+
+    Entries are addressed by (key, sequence) so that a compaction may relocate
+    the backing bytes while this point is still open.  Until the point closes,
+    compaction copies the bytes it still needs into the surviving run and
+    repoints the location table, so the original packs can be released.
+    """
+
+    def __init__(self, store, entries):
+        self._store = store
+        self._rows = tuple((item.key, item.sequence, item) for item in entries)
+        self._index = 0
+        self._offset = 0
         self._lock = Lock()
         self._closed = False
-        next(self._scan)
+        self._generation = 0
+        store._attach(self)
 
-    def _walk(self, entries):
-        limit = yield None
-        for entry in entries:
-            offset = 0
-            while offset < entry.size:
-                count = min(limit, entry.size - offset)
-                data = read_piece(self._volume, entry, offset, count)
-                offset += count
-                limit = yield Piece(entry.key, offset - count, data, entry.peak, offset == entry.size)
-        while True:
-            yield None
+    def references(self):
+        return self._rows
 
     def read(self, limit=CHUNK):
         check_size(limit)
@@ -32,12 +34,28 @@ class ReadPoint:
         with self._lock:
             if self._closed:
                 raise RuntimeError('read point closed')
-            return self._scan.send(limit)
+            if self._index >= len(self._rows):
+                return None
+            key, sequence, fallback = self._rows[self._index]
+            with self._store._state:
+                self._store._ensure_open()
+                entry = self._store._locate(key, sequence, fallback, self._generation)
+                self._generation = self._store._generation
+                count = min(limit, entry.size - self._offset)
+                data = read_piece(self._store._volume, entry, self._offset, count)
+            offset = self._offset
+            self._offset += count
+            last = offset + count == entry.size
+            if self._offset >= entry.size:
+                self._index += 1
+                self._offset = 0
+            return Piece(key, offset, data, entry.peak, last)
 
     def close(self):
         with self._lock:
-            self._closed = True
-            self._scan.close()
+            if not self._closed:
+                self._closed = True
+                self._store._detach(self)
 
     def __enter__(self):
         return self

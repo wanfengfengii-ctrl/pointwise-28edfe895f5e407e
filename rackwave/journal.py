@@ -1,6 +1,6 @@
 import os
 
-from .durability import create_file, sync_file
+from .durability import create_file, sync_directory, sync_file
 from .framing import frame, scan
 from .stream import write_all
 
@@ -31,3 +31,9 @@ class Journal:
                 raise InterruptedError('fault callback returned after a short journal write')
             write_all(file, data)
             sync_file(file)
+
+    def seal(self):
+        """Make every complete record already appended visible after a power loss."""
+        with self.path.open('r+b', buffering=0) as file:
+            sync_file(file)
+        sync_directory(self.path.parent)

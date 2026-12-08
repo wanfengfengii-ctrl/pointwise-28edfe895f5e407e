@@ -8,7 +8,7 @@ from .geometry import DEFAULT_CAPACITY, check_key
 from .ingest import Ingest
 from .layout import Layout
 from .recovery import recover
-from .visible import range_at_head
+from .visible import find, range_at_head
 
 
 class Store:
@@ -21,10 +21,31 @@ class Store:
         self._catalog, self._runs, self._log = recover(self._layout, self._volume)
         self._ingest = Ingest(self._volume, self._log)
         self._compact_short_write = compact_short_write
+        self._points = set()
+        self._moved = {}  # (key, sequence) -> Entry after a compaction relocation
+        self._generation = 0
 
     def _ensure_open(self):
         if self._closed:
             raise RuntimeError('recording store closed')
+
+    def _attach(self, point):
+        with self._state:
+            self._points.add(point)
+
+    def _detach(self, point):
+        with self._state:
+            self._points.discard(point)
+
+    def _locate(self, key, sequence, fallback, generation=None):
+        """Resolve the current byte location of a frozen entry."""
+        moved = self._moved.get((key, sequence))
+        if moved is not None:
+            return moved
+        if generation is not None and generation == self._generation:
+            # The point's reference was resolved after this compaction started.
+            return fallback
+        return find(self._runs, self._log.pending, key, sequence) or fallback
 
     def put(self, key, chunks, size):
         with self._state:
@@ -41,7 +62,7 @@ class Store:
         with self._state:
             self._ensure_open()
             entries = range_at_head(self._runs, self._log.pending, lower, upper)
-            return ReadPoint(self._volume, entries)
+        return ReadPoint(self, entries)
 
     def compact(self, pause=None):
         return compact(self, pause)

@@ -14,6 +14,13 @@ def latest(runs, pending):
     return result
 
 
+def find(runs, pending, key, sequence):
+    for item in chain(sealed_entries(runs), pending):
+        if item.key == key and item.sequence == sequence:
+            return item
+    return None
+
+
 def range_at_head(runs, pending, lower, upper):
     head = latest(runs, pending)
     return tuple(head[key] for key in sorted(head)
